@@ -1,0 +1,6 @@
+{
+  "name": "Academia Nova ERP",
+  "description": "Enterprise multi-school AI-powered School ERP and academic operations platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

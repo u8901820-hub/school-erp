@@ -1,0 +1,981 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 1. Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Global Hardened Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isSignedIn() && isVerified() && request.auth.token.email == 'u8901820@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (isSignedIn() && isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && isVerified() && request.auth.uid == uid;
+    }
+
+    function isValidStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidStringArray(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isValidMapArray(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is map);
+    }
+
+    function isSchoolTenantOwner(schoolId) {
+      return isSignedIn() && isVerified() &&
+        exists(/databases/$(database)/documents/schools/$(schoolId)) &&
+        get(/databases/$(database)/documents/schools/$(schoolId)).data.ownerUid == request.auth.uid;
+    }
+
+    function canWriteToSchool(schoolId) {
+      return isValidId(schoolId) &&
+        incoming().schoolId == schoolId &&
+        exists(/databases/$(database)/documents/schools/$(schoolId)) &&
+        (isAdmin() || (isSchoolTenantOwner(schoolId) && incoming().tenantOwnerUid == request.auth.uid));
+    }
+
+    function isTenantListOwner() {
+      return isSignedIn() && isVerified() && (isBootstrapAdmin() || existing().tenantOwnerUid == request.auth.uid);
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidAdminMarker(data) {
+      return data.keys().hasAll(['uid', 'email', 'grantedBy', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt']) &&
+        isValidId(data.uid) &&
+        isValidStr(data.email, 3, 200) &&
+        isValidId(data.grantedBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUserDirectory(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'schoolId', 'tenantOwnerUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'role', 'schoolId', 'tenantOwnerUid', 'department', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        isValidStr(data.displayName, 1, 120) &&
+        data.role in ['Super Admin', 'School Administrator', 'Principal', 'Vice Principal', 'Teacher', 'HR Manager', 'Accountant', 'Librarian', 'Transport Manager', 'Parent', 'Student'] &&
+        isValidId(data.schoolId) &&
+        isValidId(data.tenantOwnerUid) &&
+        (!('department' in data) || isValidStr(data.department, 0, 80)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'phone', 'address', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        isValidStr(data.email, 3, 200) &&
+        (!('phone' in data) || isValidStr(data.phone, 0, 40)) &&
+        (!('address' in data) || isValidStr(data.address, 0, 300)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSchool(data) {
+      return data.keys().hasAll(['id', 'name', 'code', 'plan', 'status', 'workingDays', 'periodsPerDay', 'periodMinutes', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'code', 'city', 'board', 'affiliationNumber', 'principalName', 'contactEmail', 'contactPhone', 'address', 'mediumOfInstruction', 'gradeRange', 'facilities', 'plan', 'status', 'workingDays', 'periodsPerDay', 'periodMinutes', 'startTime', 'endTime', 'lunchAfterPeriod', 'lunchMinutes', 'saturdayHalfDay', 'saturdayPeriods', 'bankAccountName', 'bankName', 'bankBranch', 'bankAccountNumber', 'bankIfscCode', 'upiId', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidStr(data.name, 2, 150) &&
+        isValidStr(data.code, 2, 32) &&
+        (!('city' in data) || isValidStr(data.city, 0, 100)) &&
+        (!('board' in data) || isValidStr(data.board, 0, 80)) &&
+        (!('affiliationNumber' in data) || isValidStr(data.affiliationNumber, 0, 60)) &&
+        (!('principalName' in data) || isValidStr(data.principalName, 0, 120)) &&
+        (!('contactEmail' in data) || isValidStr(data.contactEmail, 0, 150)) &&
+        (!('contactPhone' in data) || isValidStr(data.contactPhone, 0, 40)) &&
+        (!('address' in data) || isValidStr(data.address, 0, 300)) &&
+        (!('mediumOfInstruction' in data) || isValidStr(data.mediumOfInstruction, 0, 60)) &&
+        (!('gradeRange' in data) || isValidStr(data.gradeRange, 0, 60)) &&
+        (!('facilities' in data) || isValidStringArray(data.facilities, 15)) &&
+        data.plan in ['Starter', 'Enterprise', 'District'] &&
+        data.status in ['Active', 'Trial', 'Suspended'] &&
+        isValidStringArray(data.workingDays, 7) &&
+        data.periodsPerDay is int && data.periodsPerDay >= 1 && data.periodsPerDay <= 12 &&
+        data.periodMinutes is int && data.periodMinutes >= 15 && data.periodMinutes <= 120 &&
+        (!('startTime' in data) || isValidStr(data.startTime, 0, 10)) &&
+        (!('endTime' in data) || isValidStr(data.endTime, 0, 10)) &&
+        (!('lunchAfterPeriod' in data) || (data.lunchAfterPeriod is int && data.lunchAfterPeriod >= 1 && data.lunchAfterPeriod <= 10)) &&
+        (!('lunchMinutes' in data) || (data.lunchMinutes is int && data.lunchMinutes >= 10 && data.lunchMinutes <= 90)) &&
+        (!('saturdayHalfDay' in data) || data.saturdayHalfDay is bool) &&
+        (!('saturdayPeriods' in data) || (data.saturdayPeriods is int && data.saturdayPeriods >= 1 && data.saturdayPeriods <= 8)) &&
+        (!('bankAccountName' in data) || isValidStr(data.bankAccountName, 0, 120)) &&
+        (!('bankName' in data) || isValidStr(data.bankName, 0, 120)) &&
+        (!('bankBranch' in data) || isValidStr(data.bankBranch, 0, 120)) &&
+        (!('bankAccountNumber' in data) || isValidStr(data.bankAccountNumber, 0, 40)) &&
+        (!('bankIfscCode' in data) || isValidStr(data.bankIfscCode, 0, 32)) &&
+        (!('upiId' in data) || isValidStr(data.upiId, 0, 80)) &&
+        isValidId(data.ownerUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAcademicYear(data) {
+      return data.keys().hasAll(['schoolId', 'tenantOwnerUid', 'name', 'activeTerm', 'startDate', 'endDate', 'isCurrent', 'createdAt']) &&
+        data.keys().hasOnly(['schoolId', 'tenantOwnerUid', 'name', 'activeTerm', 'startDate', 'endDate', 'isCurrent', 'createdAt']) &&
+        isValidId(data.schoolId) &&
+        isValidId(data.tenantOwnerUid) &&
+        isValidStr(data.name, 2, 60) &&
+        isValidStr(data.activeTerm, 2, 60) &&
+        isValidStr(data.startDate, 4, 20) &&
+        isValidStr(data.endDate, 4, 20) &&
+        data.isCurrent is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidRolePermission(data) {
+      return data.keys().hasAll(['schoolId', 'tenantOwnerUid', 'role', 'allowedModules', 'canEdit', 'canExport', 'updatedAt']) &&
+        data.keys().hasOnly(['schoolId', 'tenantOwnerUid', 'role', 'allowedModules', 'canEdit', 'canExport', 'updatedAt']) &&
+        isValidId(data.schoolId) &&
+        isValidId(data.tenantOwnerUid) &&
+        isValidStr(data.role, 2, 60) &&
+        isValidStringArray(data.allowedModules, 25) &&
+        data.canEdit is bool &&
+        data.canExport is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdmission(data) {
+      return data.keys().hasAll(['schoolId', 'tenantOwnerUid', 'admissionNumber', 'applicantName', 'applyingClass', 'guardianName', 'guardianContact', 'documentsSubmitted', 'admissionFeePaid', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['schoolId', 'tenantOwnerUid', 'admissionNumber', 'applicantName', 'applyingClass', 'guardianName', 'guardianContact', 'previousSchool', 'documentsSubmitted', 'admissionFeePaid', 'status', 'notes', 'createdAt', 'updatedAt']) &&
+        isValidId(data.schoolId) &&
+        isValidId(data.tenantOwnerUid) &&
+        isValidStr(data.admissionNumber, 3, 40) &&
+        isValidStr(data.applicantName, 2, 120) &&
+        isValidStr(data.applyingClass, 1, 40) &&
+        isValidStr(data.guardianName, 2, 120) &&
+        isValidStr(data.guardianContact, 3, 120) &&
+        (!('previousSchool' in data) || isValidStr(data.previousSchool, 0, 150)) &&
+        isValidStringArray(data.documentsSubmitted, 15) &&
+        data.admissionFeePaid is bool &&
+        data.status in ['Pending', 'Verified', 'Waitlisted', 'Approved', 'Enrolled', 'Rejected'] &&
+        (!('notes' in data) || isValidStr(data.notes, 0, 500)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudent(data) {
+      return data.keys().hasAll(['schoolId', 'tenantOwnerUid', 'studentCode', 'fullName', 'className', 'section', 'rollNumber', 'guardianName', 'guardianContact', 'biometricConsent', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['schoolId', 'tenantOwnerUid', 'studentCode', 'fullName', 'className', 'section', 'rollNumber', 'guardianName', 'guardianContact', 'guardianUid', 'studentUid', 'rfidTag', 'biometricConsent', 'busRouteId', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(data.schoolId) &&
+        isValidId(data.tenantOwnerUid) &&
+        isValidStr(data.studentCode, 3, 40) &&
+        isValidStr(data.fullName, 2, 120) &&
+        isValidStr(data.className, 1, 40) &&
+        isValidStr(data.section, 1, 20) &&
+        data.rollNumber is int && data.rollNumber >= 1 && data.rollNumber <= 9999 &&
+        isValidStr(data.guardianName, 2, 120) &&
+        isValidStr(data.guardianContact, 3, 120) &&
+        (!('guardianUid' in data) || isValidStr(data.guardianUid, 0, 128)) &&
+        (!('studentUid' in data) || isValidStr(data.studentUid, 0, 128)) &&
+        (!('rfidTag' in data) || isValidStr(data.rfidTag, 0, 64)) &&
+        data.biometricConsent is bool &&
+        (!('busRouteId' in data) || isValidStr(data.busRouteId, 0, 128)) &&
+        data.status in ['Active', 'Promoted', 'Transferred', 'Withdrawn'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStaff(data) {
+      return data.keys().hasAll(['schoolId', 'tenantOwnerUid', 'employeeCode', 'fullName', 'role', 'department', 'subjects', 'maxWeeklyPeriods', 'baseSalary', 'leaveBalance', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['schoolId', 'tenantOwnerUid', 'employeeCode', 'fullName', 'role', 'department', 'subjects', 'maxWeeklyPeriods', 'baseSalary', 'leaveBalance', 'status', 'staffUid', 'createdAt', 'updatedAt']) &&
+        isValidId(data.schoolId) &&
+        isValidId(data.tenantOwnerUid) &&
+        isValidStr(data.employeeCode, 2, 40) &&
+        isValidStr(data.fullName, 2, 120) &&
+        isValidStr(data.role, 2, 60) &&
+        isValidStr(data.department, 1, 80) &&
+        isValidStringArray(data.subjects, 15) &&
+        data.maxWeeklyPeriods is int && data.maxWeeklyPeriods >= 0 && data.maxWeeklyPeriods <= 60 &&
+        data.baseSalary is number && data.baseSalary >= 0 &&
+        data.leaveBalance is int && data.leaveBalance >= 0 && data.leaveBalance <= 365 &&
+        data.status in ['Active', 'On Leave', 'Inactive'] &&
+        (!('staffUid' in data) || isValidStr(data.staffUid, 0, 128)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSchoolClass(data) {
+      return data.keys().hasAll(['schoolId', 'tenantOwnerUid', 'name', 'section', 'shift', 'capacity', 'createdAt']) &&
+        data.keys().hasOnly(['schoolId', 'tenantOwnerUid', 'name', 'section', 'shift', 'capacity', 'classTeacherId', 'createdAt']) &&
+        isValidId(data.schoolId) &&
+        isValidId(data.tenantOwnerUid) &&
+        isValidStr(data.name, 1, 40) &&
+        isValidStr(data.section, 1, 20) &&
+        data.shift in ['Morning', 'Afternoon', 'Full Day'] &&
+        data.capacity is int && data.capacity >= 1 && data.capacity <= 200 &&
+        (!('classTeacherId' in data) || isValidStr(data.classTeacherId, 0, 128)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSubject(data) {
+      return data.keys().hasAll(['schoolId', 'tenantOwnerUid', 'code', 'name', 'department', 'periodsPerWeek', 'requiresLab', 'isPractical', 'createdAt']) &&
+        data.keys().hasOnly(['schoolId', 'tenantOwnerUid', 'code', 'name', 'department', 'periodsPerWeek', 'requiresLab', 'isPractical', 'createdAt']) &&
+        isValidId(data.schoolId) &&
+        isValidId(data.tenantOwnerUid) &&
+        isValidStr(data.code, 1, 24) &&
+        isValidStr(data.name, 1, 100) &&
+        isValidStr(data.department, 1, 80) &&
+        data.periodsPerWeek is int && data.periodsPerWeek >= 1 && data.periodsPerWeek <= 20 &&
+        data.requiresLab is bool &&
+        data.isPractical is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidClassroom(data) {
+      return data.keys().hasAll(['schoolId', 'tenantOwnerUid', 'roomNumber', 'building', 'roomType', 'capacity', 'available', 'createdAt']) &&
+        data.keys().hasOnly(['schoolId', 'tenantOwnerUid', 'roomNumber', 'building', 'roomType', 'capacity', 'available', 'createdAt']) &&
+        isValidId(data.schoolId) &&
+        isValidId(data.tenantOwnerUid) &&
+        isValidStr(data.roomNumber, 1, 30) &&
+        isValidStr(data.building, 1, 60) &&
+        data.roomType in ['Lecture', 'Science Lab', 'Computer Lab', 'Auditorium'] &&
+        data.capacity is int && data.capacity >= 1 && data.capacity <= 500 &&
+        data.available is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidTimetable(data) {
+      return data.keys().hasAll(['schoolId', 'tenantOwnerUid', 'name', 'shift', 'workingDays', 'periodsPerDay', 'lunchAfterPeriod', 'slots', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['schoolId', 'tenantOwnerUid', 'name', 'shift', 'workingDays', 'periodsPerDay', 'lunchAfterPeriod', 'startTime', 'endTime', 'periodMinutes', 'lunchMinutes', 'saturdayHalfDay', 'saturdayPeriods', 'slots', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(data.schoolId) &&
+        isValidId(data.tenantOwnerUid) &&
+        isValidStr(data.name, 2, 120) &&
+        isValidStr(data.shift, 2, 40) &&
+        isValidStringArray(data.workingDays, 7) &&
+        data.periodsPerDay is int && data.periodsPerDay >= 1 && data.periodsPerDay <= 12 &&
+        data.lunchAfterPeriod is int && data.lunchAfterPeriod >= 1 && data.lunchAfterPeriod <= 10 &&
+        (!('startTime' in data) || isValidStr(data.startTime, 0, 10)) &&
+        (!('endTime' in data) || isValidStr(data.endTime, 0, 10)) &&
+        (!('periodMinutes' in data) || (data.periodMinutes is int && data.periodMinutes >= 15 && data.periodMinutes <= 120)) &&
+        (!('lunchMinutes' in data) || (data.lunchMinutes is int && data.lunchMinutes >= 10 && data.lunchMinutes <= 90)) &&
+        (!('saturdayHalfDay' in data) || data.saturdayHalfDay is bool) &&
+        (!('saturdayPeriods' in data) || (data.saturdayPeriods is int && data.saturdayPeriods >= 1 && data.saturdayPeriods <= 8)) &&
+        isValidMapArray(data.slots, 1200) &&
+        data.status in ['Draft', 'Published'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAttendance(data) {
+      return data.keys().hasAll(['schoolId', 'tenantOwnerUid', 'subjectType', 'subjectId', 'subjectName', 'date', 'status', 'method', 'createdAt']) &&
+        data.keys().hasOnly(['schoolId', 'tenantOwnerUid', 'subjectType', 'subjectId', 'subjectName', 'className', 'date', 'period', 'status', 'method', 'checkInTime', 'checkOutTime', 'guardianUid', 'studentUid', 'createdAt']) &&
+        isValidId(data.schoolId) &&
+        isValidId(data.tenantOwnerUid) &&
+        data.subjectType in ['Student', 'Staff'] &&
+        isValidId(data.subjectId) &&
+        isValidStr(data.subjectName, 1, 120) &&
+        (!('className' in data) || isValidStr(data.className, 0, 40)) &&
+        isValidStr(data.date, 4, 20) &&
+        (!('period' in data) || (data.period is int && data.period >= 0 && data.period <= 12)) &&
+        data.status in ['Present', 'Absent', 'Late', 'Half-Day', 'On Leave'] &&
+        data.method in ['Manual', 'QR', 'RFID', 'Biometric', 'FaceConsent'] &&
+        (!('checkInTime' in data) || isValidStr(data.checkInTime, 0, 20)) &&
+        (!('checkOutTime' in data) || isValidStr(data.checkOutTime, 0, 20)) &&
+        (!('guardianUid' in data) || isValidStr(data.guardianUid, 0, 128)) &&
+        (!('studentUid' in data) || isValidStr(data.studentUid, 0, 128)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidLeaveRequest(data) {
+      return data.keys().hasAll(['schoolId', 'tenantOwnerUid', 'applicantType', 'applicantId', 'applicantName', 'startDate', 'endDate', 'reason', 'status', 'requesterUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['schoolId', 'tenantOwnerUid', 'applicantType', 'applicantId', 'applicantName', 'startDate', 'endDate', 'reason', 'status', 'requesterUid', 'createdAt', 'updatedAt']) &&
+        isValidId(data.schoolId) &&
+        isValidId(data.tenantOwnerUid) &&
+        data.applicantType in ['Student', 'Staff'] &&
+        isValidId(data.applicantId) &&
+        isValidStr(data.applicantName, 1, 120) &&
+        isValidStr(data.startDate, 4, 20) &&
+        isValidStr(data.endDate, 4, 20) &&
+        isValidStr(data.reason, 2, 400) &&
+        data.status in ['Pending', 'Approved', 'Rejected'] &&
+        isValidId(data.requesterUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidExamination(data) {
+      return data.keys().hasAll(['schoolId', 'tenantOwnerUid', 'title', 'examType', 'className', 'subjectName', 'examDate', 'maxMarks', 'passingMarks', 'status', 'createdAt']) &&
+        data.keys().hasOnly(['schoolId', 'tenantOwnerUid', 'title', 'examType', 'className', 'subjectName', 'examDate', 'maxMarks', 'passingMarks', 'status', 'createdAt']) &&
+        isValidId(data.schoolId) &&
+        isValidId(data.tenantOwnerUid) &&
+        isValidStr(data.title, 2, 120) &&
+        data.examType in ['Unit Test', 'Mid-Term', 'Final', 'Online Quiz'] &&
+        isValidStr(data.className, 1, 40) &&
+        isValidStr(data.subjectName, 1, 100) &&
+        isValidStr(data.examDate, 4, 20) &&
+        data.maxMarks is int && data.maxMarks >= 1 && data.maxMarks <= 1000 &&
+        data.passingMarks is int && data.passingMarks >= 0 && data.passingMarks <= data.maxMarks &&
+        data.status in ['Scheduled', 'In Progress', 'Completed', 'Published'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidExamMark(data) {
+      return data.keys().hasAll(['schoolId', 'tenantOwnerUid', 'examId', 'examTitle', 'studentId', 'studentName', 'className', 'subjectName', 'marksObtained', 'maxMarks', 'grade', 'gpa', 'createdAt']) &&
+        data.keys().hasOnly(['schoolId', 'tenantOwnerUid', 'examId', 'examTitle', 'studentId', 'studentName', 'className', 'subjectName', 'marksObtained', 'maxMarks', 'grade', 'gpa', 'guardianUid', 'studentUid', 'createdAt']) &&
+        isValidId(data.schoolId) &&
+        isValidId(data.tenantOwnerUid) &&
+        isValidId(data.examId) &&
+        isValidStr(data.examTitle, 1, 120) &&
+        isValidId(data.studentId) &&
+        isValidStr(data.studentName, 1, 120) &&
+        isValidStr(data.className, 1, 40) &&
+        isValidStr(data.subjectName, 1, 100) &&
+        data.marksObtained is number && data.marksObtained >= 0 &&
+        data.maxMarks is number && data.maxMarks >= 1 &&
+        isValidStr(data.grade, 1, 10) &&
+        data.gpa is number && data.gpa >= 0 && data.gpa <= 4.0 &&
+        (!('guardianUid' in data) || isValidStr(data.guardianUid, 0, 128)) &&
+        (!('studentUid' in data) || isValidStr(data.studentUid, 0, 128)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidQuestionItem(data) {
+      return data.keys().hasAll(['schoolId', 'tenantOwnerUid', 'subjectName', 'className', 'questionText', 'options', 'correctIndex', 'difficulty', 'marks', 'createdAt']) &&
+        data.keys().hasOnly(['schoolId', 'tenantOwnerUid', 'subjectName', 'className', 'questionText', 'options', 'correctIndex', 'difficulty', 'marks', 'createdAt']) &&
+        isValidId(data.schoolId) &&
+        isValidId(data.tenantOwnerUid) &&
+        isValidStr(data.subjectName, 1, 100) &&
+        isValidStr(data.className, 1, 40) &&
+        isValidStr(data.questionText, 3, 600) &&
+        isValidStringArray(data.options, 6) &&
+        data.correctIndex is int && data.correctIndex >= 0 && data.correctIndex <= 5 &&
+        data.difficulty in ['Easy', 'Medium', 'Hard'] &&
+        data.marks is int && data.marks >= 1 && data.marks <= 100 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidFeeStructure(data) {
+      return data.keys().hasAll(['schoolId', 'tenantOwnerUid', 'title', 'category', 'className', 'frequency', 'amount', 'latePenalty', 'dueDate', 'createdAt']) &&
+        data.keys().hasOnly(['schoolId', 'tenantOwnerUid', 'title', 'category', 'className', 'frequency', 'amount', 'latePenalty', 'dueDate', 'createdAt']) &&
+        isValidId(data.schoolId) &&
+        isValidId(data.tenantOwnerUid) &&
+        isValidStr(data.title, 2, 120) &&
+        data.category in ['Tuition', 'Transport', 'Examination', 'Library', 'Annual'] &&
+        isValidStr(data.className, 1, 40) &&
+        data.frequency in ['Monthly', 'Quarterly', 'Annual', 'One-Time'] &&
+        data.amount is number && data.amount >= 0 &&
+        data.latePenalty is number && data.latePenalty >= 0 &&
+        isValidStr(data.dueDate, 4, 20) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidFeePayment(data) {
+      return data.keys().hasAll(['schoolId', 'tenantOwnerUid', 'receiptNumber', 'studentId', 'studentName', 'className', 'feeTitle', 'baseAmount', 'discountAmount', 'penaltyAmount', 'netAmount', 'amountPaid', 'paymentMethod', 'status', 'dueDate', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['schoolId', 'tenantOwnerUid', 'receiptNumber', 'studentId', 'studentName', 'className', 'feeTitle', 'baseAmount', 'discountAmount', 'penaltyAmount', 'netAmount', 'amountPaid', 'paymentMethod', 'status', 'dueDate', 'guardianUid', 'createdAt', 'updatedAt']) &&
+        isValidId(data.schoolId) &&
+        isValidId(data.tenantOwnerUid) &&
+        isValidStr(data.receiptNumber, 2, 40) &&
+        isValidId(data.studentId) &&
+        isValidStr(data.studentName, 1, 120) &&
+        isValidStr(data.className, 1, 40) &&
+        isValidStr(data.feeTitle, 1, 120) &&
+        data.baseAmount is number && data.baseAmount >= 0 &&
+        data.discountAmount is number && data.discountAmount >= 0 &&
+        data.penaltyAmount is number && data.penaltyAmount >= 0 &&
+        data.netAmount is number && data.netAmount >= 0 &&
+        data.amountPaid is number && data.amountPaid >= 0 &&
+        data.paymentMethod in ['Online Card', 'UPI / ACH', 'Bank Transfer', 'Cash', 'Pending'] &&
+        data.status in ['Pending', 'Overdue', 'Paid'] &&
+        isValidStr(data.dueDate, 4, 20) &&
+        (!('guardianUid' in data) || isValidStr(data.guardianUid, 0, 128)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidExpense(data) {
+      return data.keys().hasAll(['schoolId', 'tenantOwnerUid', 'title', 'category', 'amount', 'expenseDate', 'vendor', 'createdAt']) &&
+        data.keys().hasOnly(['schoolId', 'tenantOwnerUid', 'title', 'category', 'amount', 'expenseDate', 'vendor', 'createdAt']) &&
+        isValidId(data.schoolId) &&
+        isValidId(data.tenantOwnerUid) &&
+        isValidStr(data.title, 2, 140) &&
+        data.category in ['Facilities', 'Utilities', 'Equipment', 'Transport', 'Supplies', 'Payroll'] &&
+        data.amount is number && data.amount >= 0 &&
+        isValidStr(data.expenseDate, 4, 20) &&
+        isValidStr(data.vendor, 1, 120) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPayroll(data) {
+      return data.keys().hasAll(['schoolId', 'tenantOwnerUid', 'payslipNumber', 'staffId', 'staffName', 'month', 'baseSalary', 'allowances', 'deductions', 'netPay', 'status', 'createdAt']) &&
+        data.keys().hasOnly(['schoolId', 'tenantOwnerUid', 'payslipNumber', 'staffId', 'staffName', 'month', 'baseSalary', 'allowances', 'deductions', 'netPay', 'status', 'createdAt']) &&
+        isValidId(data.schoolId) &&
+        isValidId(data.tenantOwnerUid) &&
+        isValidStr(data.payslipNumber, 2, 40) &&
+        isValidId(data.staffId) &&
+        isValidStr(data.staffName, 1, 120) &&
+        isValidStr(data.month, 3, 20) &&
+        data.baseSalary is number && data.baseSalary >= 0 &&
+        data.allowances is number && data.allowances >= 0 &&
+        data.deductions is number && data.deductions >= 0 &&
+        data.netPay is number && data.netPay >= 0 &&
+        data.status in ['Processed', 'Paid'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidHomework(data) {
+      return data.keys().hasAll(['schoolId', 'tenantOwnerUid', 'title', 'className', 'subjectName', 'chapter', 'description', 'dueDate', 'maxScore', 'teacherName', 'createdAt']) &&
+        data.keys().hasOnly(['schoolId', 'tenantOwnerUid', 'title', 'className', 'subjectName', 'chapter', 'description', 'resourceUrl', 'dueDate', 'maxScore', 'teacherName', 'createdAt']) &&
+        isValidId(data.schoolId) &&
+        isValidId(data.tenantOwnerUid) &&
+        isValidStr(data.title, 2, 140) &&
+        isValidStr(data.className, 1, 40) &&
+        isValidStr(data.subjectName, 1, 100) &&
+        isValidStr(data.chapter, 1, 100) &&
+        isValidStr(data.description, 2, 1200) &&
+        (!('resourceUrl' in data) || isValidStr(data.resourceUrl, 0, 300)) &&
+        isValidStr(data.dueDate, 4, 20) &&
+        data.maxScore is int && data.maxScore >= 1 && data.maxScore <= 500 &&
+        isValidStr(data.teacherName, 1, 120) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidHomeworkSubmission(data) {
+      return data.keys().hasAll(['schoolId', 'tenantOwnerUid', 'homeworkId', 'studentId', 'studentName', 'submissionText', 'status', 'studentUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['schoolId', 'tenantOwnerUid', 'homeworkId', 'studentId', 'studentName', 'submissionText', 'attachmentName', 'score', 'feedback', 'status', 'studentUid', 'createdAt', 'updatedAt']) &&
+        isValidId(data.schoolId) &&
+        isValidId(data.tenantOwnerUid) &&
+        isValidId(data.homeworkId) &&
+        isValidId(data.studentId) &&
+        isValidStr(data.studentName, 1, 120) &&
+        isValidStr(data.submissionText, 1, 1500) &&
+        (!('attachmentName' in data) || isValidStr(data.attachmentName, 0, 150)) &&
+        (!('score' in data) || (data.score is number && data.score >= 0)) &&
+        (!('feedback' in data) || isValidStr(data.feedback, 0, 500)) &&
+        data.status in ['Submitted', 'Graded'] &&
+        isValidId(data.studentUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBus(data) {
+      return data.keys().hasAll(['schoolId', 'tenantOwnerUid', 'busNumber', 'plateNumber', 'driverName', 'driverPhone', 'routeName', 'stops', 'currentStopIndex', 'capacity', 'assignedStudents', 'maintenanceStatus', 'lat', 'lng', 'updatedAt']) &&
+        data.keys().hasOnly(['schoolId', 'tenantOwnerUid', 'busNumber', 'plateNumber', 'driverName', 'driverPhone', 'routeName', 'stops', 'currentStopIndex', 'capacity', 'assignedStudents', 'maintenanceStatus', 'lat', 'lng', 'updatedAt']) &&
+        isValidId(data.schoolId) &&
+        isValidId(data.tenantOwnerUid) &&
+        isValidStr(data.busNumber, 1, 30) &&
+        isValidStr(data.plateNumber, 2, 30) &&
+        isValidStr(data.driverName, 2, 120) &&
+        isValidStr(data.driverPhone, 3, 40) &&
+        isValidStr(data.routeName, 2, 120) &&
+        isValidStringArray(data.stops, 20) &&
+        data.currentStopIndex is int && data.currentStopIndex >= 0 && data.currentStopIndex <= 20 &&
+        data.capacity is int && data.capacity >= 1 && data.capacity <= 120 &&
+        data.assignedStudents is int && data.assignedStudents >= 0 && data.assignedStudents <= 120 &&
+        data.maintenanceStatus in ['Operational', 'Service Due', 'In Maintenance'] &&
+        data.lat is number &&
+        data.lng is number &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLibraryBook(data) {
+      return data.keys().hasAll(['schoolId', 'tenantOwnerUid', 'isbn', 'barcode', 'title', 'author', 'category', 'totalCopies', 'availableCopies', 'createdAt']) &&
+        data.keys().hasOnly(['schoolId', 'tenantOwnerUid', 'isbn', 'barcode', 'title', 'author', 'category', 'totalCopies', 'availableCopies', 'digitalUrl', 'createdAt']) &&
+        isValidId(data.schoolId) &&
+        isValidId(data.tenantOwnerUid) &&
+        isValidStr(data.isbn, 3, 40) &&
+        isValidStr(data.barcode, 2, 60) &&
+        isValidStr(data.title, 1, 160) &&
+        isValidStr(data.author, 1, 120) &&
+        isValidStr(data.category, 1, 60) &&
+        data.totalCopies is int && data.totalCopies >= 1 && data.totalCopies <= 500 &&
+        data.availableCopies is int && data.availableCopies >= 0 && data.availableCopies <= data.totalCopies &&
+        (!('digitalUrl' in data) || isValidStr(data.digitalUrl, 0, 300)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidBookTransaction(data) {
+      return data.keys().hasAll(['schoolId', 'tenantOwnerUid', 'bookId', 'bookTitle', 'studentId', 'studentName', 'issueDate', 'dueDate', 'fineAmount', 'status', 'createdAt']) &&
+        data.keys().hasOnly(['schoolId', 'tenantOwnerUid', 'bookId', 'bookTitle', 'studentId', 'studentName', 'issueDate', 'dueDate', 'returnDate', 'fineAmount', 'status', 'studentUid', 'createdAt']) &&
+        isValidId(data.schoolId) &&
+        isValidId(data.tenantOwnerUid) &&
+        isValidId(data.bookId) &&
+        isValidStr(data.bookTitle, 1, 160) &&
+        isValidId(data.studentId) &&
+        isValidStr(data.studentName, 1, 120) &&
+        isValidStr(data.issueDate, 4, 20) &&
+        isValidStr(data.dueDate, 4, 20) &&
+        (!('returnDate' in data) || isValidStr(data.returnDate, 0, 20)) &&
+        data.fineAmount is number && data.fineAmount >= 0 &&
+        data.status in ['Issued', 'Returned', 'Overdue'] &&
+        (!('studentUid' in data) || isValidStr(data.studentUid, 0, 128)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['schoolId', 'tenantOwnerUid', 'title', 'message', 'category', 'channel', 'targetRole', 'read', 'createdAt']) &&
+        data.keys().hasOnly(['schoolId', 'tenantOwnerUid', 'title', 'message', 'category', 'channel', 'targetRole', 'read', 'createdAt']) &&
+        isValidId(data.schoolId) &&
+        isValidId(data.tenantOwnerUid) &&
+        isValidStr(data.title, 1, 140) &&
+        isValidStr(data.message, 1, 800) &&
+        data.category in ['Attendance', 'Fees', 'Exam', 'Homework', 'Transport', 'Library', 'Emergency', 'Announcement'] &&
+        data.channel in ['In-App', 'Email', 'SMS', 'WhatsApp'] &&
+        isValidStr(data.targetRole, 1, 60) &&
+        data.read is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['schoolId', 'tenantOwnerUid', 'actorUid', 'actorName', 'action', 'module', 'details', 'createdAt']) &&
+        data.keys().hasOnly(['schoolId', 'tenantOwnerUid', 'actorUid', 'actorName', 'action', 'module', 'details', 'createdAt']) &&
+        isValidId(data.schoolId) &&
+        isValidId(data.tenantOwnerUid) &&
+        isValidId(data.actorUid) &&
+        isValidStr(data.actorName, 1, 120) &&
+        isValidStr(data.action, 2, 120) &&
+        isValidStr(data.module, 2, 80) &&
+        isValidStr(data.details, 2, 400) &&
+        data.createdAt is timestamp;
+    }
+
+    // 4. Collection Match Rules
+    match /test/{docId} {
+      allow get: if isSignedIn() && isVerified() && isValidId(docId);
+    }
+
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isBootstrapAdmin());
+      allow list: if isBootstrapAdmin();
+      allow create: if isValidId(adminId) && isBootstrapAdmin() && isValidAdminMarker(incoming()) && incoming().uid == adminId && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(adminId) && isBootstrapAdmin();
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin() || existing().tenantOwnerUid == request.auth.uid);
+      allow list: if isSignedIn() && isVerified() && (isBootstrapAdmin() || existing().uid == request.auth.uid || existing().tenantOwnerUid == request.auth.uid);
+      allow create: if isValidId(userId) && isSignedIn() && isVerified() && isValidUserDirectory(incoming()) &&
+        incoming().uid == userId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (isOwner(userId) && incoming().role in ['Student', 'Parent'] && incoming().tenantOwnerUid == userId)
+        );
+      allow update: if isValidId(userId) && isSignedIn() && isVerified() && isValidUserDirectory(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().role == existing().role &&
+            incoming().schoolId == existing().schoolId &&
+            incoming().tenantOwnerUid == existing().tenantOwnerUid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'department', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isBootstrapAdmin();
+        allow create: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin()) && isValidUserPrivate(incoming()) && incoming().uid == userId && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin()) && isValidUserPrivate(incoming()) && incoming().uid == existing().uid && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'address', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(docId) && isAdmin();
+      }
+    }
+
+    match /schools/{schoolId} {
+      allow get: if isValidId(schoolId) && isSignedIn() && isVerified() && (isAdmin() || existing().ownerUid == request.auth.uid);
+      allow list: if isSignedIn() && isVerified() && (isBootstrapAdmin() || existing().ownerUid == request.auth.uid);
+      allow create: if isValidId(schoolId) && isSignedIn() && isVerified() && isValidSchool(incoming()) &&
+        incoming().id == schoolId &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(schoolId) && isSignedIn() && isVerified() && isValidSchool(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || existing().ownerUid == request.auth.uid) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'code', 'city', 'board', 'affiliationNumber', 'principalName', 'contactEmail', 'contactPhone', 'address', 'mediumOfInstruction', 'gradeRange', 'facilities', 'plan', 'status', 'workingDays', 'periodsPerDay', 'periodMinutes', 'startTime', 'endTime', 'lunchAfterPeriod', 'lunchMinutes', 'saturdayHalfDay', 'saturdayPeriods', 'bankAccountName', 'bankName', 'bankBranch', 'bankAccountNumber', 'bankIfscCode', 'upiId', 'updatedAt']);
+      allow delete: if isValidId(schoolId) && isAdmin();
+
+      match /academicYears/{yearId} {
+        allow get: if isValidId(schoolId) && isValidId(yearId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+        allow list: if isTenantListOwner();
+        allow create: if isValidId(yearId) && canWriteToSchool(schoolId) && isValidAcademicYear(incoming()) && incoming().createdAt == request.time;
+        allow update: if isValidId(yearId) && canWriteToSchool(schoolId) && isValidAcademicYear(incoming()) &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().tenantOwnerUid == existing().tenantOwnerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'activeTerm', 'startDate', 'endDate', 'isCurrent']);
+        allow delete: if isValidId(schoolId) && isValidId(yearId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+      }
+
+      match /rolePermissions/{roleId} {
+        allow get: if isValidId(schoolId) && isValidId(roleId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+        allow list: if isTenantListOwner();
+        allow create: if isValidId(roleId) && canWriteToSchool(schoolId) && isValidRolePermission(incoming()) && incoming().updatedAt == request.time;
+        allow update: if isValidId(roleId) && canWriteToSchool(schoolId) && isValidRolePermission(incoming()) &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().tenantOwnerUid == existing().tenantOwnerUid &&
+          incoming().role == existing().role &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['allowedModules', 'canEdit', 'canExport', 'updatedAt']);
+        allow delete: if isValidId(schoolId) && isValidId(roleId) && isAdmin();
+      }
+
+      match /admissions/{admissionId} {
+        allow get: if isValidId(schoolId) && isValidId(admissionId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+        allow list: if isTenantListOwner();
+        allow create: if isValidId(admissionId) && canWriteToSchool(schoolId) && isValidAdmission(incoming()) &&
+          incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isValidId(admissionId) && canWriteToSchool(schoolId) && isValidAdmission(incoming()) &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().tenantOwnerUid == existing().tenantOwnerUid &&
+          incoming().admissionNumber == existing().admissionNumber &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            (
+              !(existing().status in ['Enrolled', 'Rejected']) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['applicantName', 'applyingClass', 'guardianName', 'guardianContact', 'previousSchool', 'documentsSubmitted', 'admissionFeePaid', 'status', 'notes', 'updatedAt'])
+            )
+          );
+        allow delete: if isValidId(schoolId) && isValidId(admissionId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+      }
+
+      match /students/{studentId} {
+        allow get: if isValidId(schoolId) && isValidId(studentId) && (isAdmin() || isSchoolTenantOwner(schoolId) || existing().guardianUid == request.auth.uid || existing().studentUid == request.auth.uid);
+        allow list: if isTenantListOwner() || (isSignedIn() && isVerified() && (existing().guardianUid == request.auth.uid || existing().studentUid == request.auth.uid));
+        allow create: if isValidId(studentId) && canWriteToSchool(schoolId) && isValidStudent(incoming()) &&
+          incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isValidId(studentId) && canWriteToSchool(schoolId) && isValidStudent(incoming()) &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().tenantOwnerUid == existing().tenantOwnerUid &&
+          incoming().studentCode == existing().studentCode &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'className', 'section', 'rollNumber', 'guardianName', 'guardianContact', 'guardianUid', 'studentUid', 'rfidTag', 'biometricConsent', 'busRouteId', 'status', 'updatedAt']);
+        allow delete: if isValidId(schoolId) && isValidId(studentId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+      }
+
+      match /staff/{staffId} {
+        allow get: if isValidId(schoolId) && isValidId(staffId) && (isAdmin() || isSchoolTenantOwner(schoolId) || existing().staffUid == request.auth.uid);
+        allow list: if isTenantListOwner() || (isSignedIn() && isVerified() && existing().staffUid == request.auth.uid);
+        allow create: if isValidId(staffId) && canWriteToSchool(schoolId) && isValidStaff(incoming()) &&
+          incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isValidId(staffId) && canWriteToSchool(schoolId) && isValidStaff(incoming()) &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().tenantOwnerUid == existing().tenantOwnerUid &&
+          incoming().employeeCode == existing().employeeCode &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'role', 'department', 'subjects', 'maxWeeklyPeriods', 'baseSalary', 'leaveBalance', 'status', 'staffUid', 'updatedAt']);
+        allow delete: if isValidId(schoolId) && isValidId(staffId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+      }
+
+      match /classes/{classId} {
+        allow get: if isValidId(schoolId) && isValidId(classId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+        allow list: if isTenantListOwner();
+        allow create: if isValidId(classId) && canWriteToSchool(schoolId) && isValidSchoolClass(incoming()) && incoming().createdAt == request.time;
+        allow update: if isValidId(classId) && canWriteToSchool(schoolId) && isValidSchoolClass(incoming()) &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().tenantOwnerUid == existing().tenantOwnerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'section', 'shift', 'capacity', 'classTeacherId']);
+        allow delete: if isValidId(schoolId) && isValidId(classId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+      }
+
+      match /subjects/{subjectId} {
+        allow get: if isValidId(schoolId) && isValidId(subjectId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+        allow list: if isTenantListOwner();
+        allow create: if isValidId(subjectId) && canWriteToSchool(schoolId) && isValidSubject(incoming()) && incoming().createdAt == request.time;
+        allow update: if isValidId(subjectId) && canWriteToSchool(schoolId) && isValidSubject(incoming()) &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().tenantOwnerUid == existing().tenantOwnerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'department', 'periodsPerWeek', 'requiresLab', 'isPractical']);
+        allow delete: if isValidId(schoolId) && isValidId(subjectId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+      }
+
+      match /classrooms/{roomId} {
+        allow get: if isValidId(schoolId) && isValidId(roomId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+        allow list: if isTenantListOwner();
+        allow create: if isValidId(roomId) && canWriteToSchool(schoolId) && isValidClassroom(incoming()) && incoming().createdAt == request.time;
+        allow update: if isValidId(roomId) && canWriteToSchool(schoolId) && isValidClassroom(incoming()) &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().tenantOwnerUid == existing().tenantOwnerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['roomNumber', 'building', 'roomType', 'capacity', 'available']);
+        allow delete: if isValidId(schoolId) && isValidId(roomId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+      }
+
+      match /timetables/{timetableId} {
+        allow get: if isValidId(schoolId) && isValidId(timetableId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+        allow list: if isTenantListOwner();
+        allow create: if isValidId(timetableId) && canWriteToSchool(schoolId) && isValidTimetable(incoming()) &&
+          incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isValidId(timetableId) && canWriteToSchool(schoolId) && isValidTimetable(incoming()) &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().tenantOwnerUid == existing().tenantOwnerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'shift', 'workingDays', 'periodsPerDay', 'lunchAfterPeriod', 'startTime', 'endTime', 'periodMinutes', 'lunchMinutes', 'saturdayHalfDay', 'saturdayPeriods', 'slots', 'status', 'updatedAt']);
+        allow delete: if isValidId(schoolId) && isValidId(timetableId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+      }
+
+      match /attendance/{recordId} {
+        allow get: if isValidId(schoolId) && isValidId(recordId) && (isAdmin() || isSchoolTenantOwner(schoolId) || existing().guardianUid == request.auth.uid || existing().studentUid == request.auth.uid);
+        allow list: if isTenantListOwner() || (isSignedIn() && isVerified() && (existing().guardianUid == request.auth.uid || existing().studentUid == request.auth.uid));
+        allow create: if isValidId(recordId) && canWriteToSchool(schoolId) && isValidAttendance(incoming()) && incoming().createdAt == request.time;
+        allow update: if isValidId(recordId) && canWriteToSchool(schoolId) && isValidAttendance(incoming()) &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().tenantOwnerUid == existing().tenantOwnerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'method', 'checkInTime', 'checkOutTime', 'period']);
+        allow delete: if isValidId(schoolId) && isValidId(recordId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+      }
+
+      match /leaveRequests/{leaveId} {
+        allow get: if isValidId(schoolId) && isValidId(leaveId) && (isAdmin() || isSchoolTenantOwner(schoolId) || existing().requesterUid == request.auth.uid);
+        allow list: if isTenantListOwner() || (isSignedIn() && isVerified() && existing().requesterUid == request.auth.uid);
+        allow create: if isValidId(leaveId) && isSignedIn() && isVerified() && isValidLeaveRequest(incoming()) &&
+          incoming().schoolId == schoolId &&
+          exists(/databases/$(database)/documents/schools/$(schoolId)) &&
+          incoming().requesterUid == request.auth.uid &&
+          incoming().status == 'Pending' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isAdmin() || isSchoolTenantOwner(schoolId) || incoming().tenantOwnerUid == get(/databases/$(database)/documents/schools/$(schoolId)).data.ownerUid);
+        allow update: if isValidId(schoolId) && isSignedIn() && isVerified() && isValidLeaveRequest(incoming()) &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().tenantOwnerUid == existing().tenantOwnerUid &&
+          incoming().requesterUid == existing().requesterUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            (isSchoolTenantOwner(schoolId) && !(existing().status in ['Approved', 'Rejected']) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          );
+        allow delete: if isValidId(schoolId) && isValidId(leaveId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+      }
+
+      match /examinations/{examId} {
+        allow get: if isValidId(schoolId) && isValidId(examId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+        allow list: if isTenantListOwner();
+        allow create: if isValidId(examId) && canWriteToSchool(schoolId) && isValidExamination(incoming()) && incoming().createdAt == request.time;
+        allow update: if isValidId(examId) && canWriteToSchool(schoolId) && isValidExamination(incoming()) &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().tenantOwnerUid == existing().tenantOwnerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'examType', 'className', 'subjectName', 'examDate', 'maxMarks', 'passingMarks', 'status']);
+        allow delete: if isValidId(schoolId) && isValidId(examId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+      }
+
+      match /examMarks/{markId} {
+        allow get: if isValidId(schoolId) && isValidId(markId) && (isAdmin() || isSchoolTenantOwner(schoolId) || existing().guardianUid == request.auth.uid || existing().studentUid == request.auth.uid);
+        allow list: if isTenantListOwner() || (isSignedIn() && isVerified() && (existing().guardianUid == request.auth.uid || existing().studentUid == request.auth.uid));
+        allow create: if isValidId(markId) && canWriteToSchool(schoolId) && isValidExamMark(incoming()) && incoming().createdAt == request.time;
+        allow update: if isValidId(markId) && canWriteToSchool(schoolId) && isValidExamMark(incoming()) &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().tenantOwnerUid == existing().tenantOwnerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['marksObtained', 'grade', 'gpa']);
+        allow delete: if isValidId(schoolId) && isValidId(markId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+      }
+
+      match /questionBank/{questionId} {
+        allow get: if isValidId(schoolId) && isValidId(questionId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+        allow list: if isTenantListOwner();
+        allow create: if isValidId(questionId) && canWriteToSchool(schoolId) && isValidQuestionItem(incoming()) && incoming().createdAt == request.time;
+        allow update: if isValidId(questionId) && canWriteToSchool(schoolId) && isValidQuestionItem(incoming()) &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().tenantOwnerUid == existing().tenantOwnerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['questionText', 'options', 'correctIndex', 'difficulty', 'marks']);
+        allow delete: if isValidId(schoolId) && isValidId(questionId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+      }
+
+      match /feeStructures/{structureId} {
+        allow get: if isValidId(schoolId) && isValidId(structureId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+        allow list: if isTenantListOwner();
+        allow create: if isValidId(structureId) && canWriteToSchool(schoolId) && isValidFeeStructure(incoming()) && incoming().createdAt == request.time;
+        allow update: if isValidId(structureId) && canWriteToSchool(schoolId) && isValidFeeStructure(incoming()) &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().tenantOwnerUid == existing().tenantOwnerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'className', 'frequency', 'amount', 'latePenalty', 'dueDate']);
+        allow delete: if isValidId(schoolId) && isValidId(structureId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+      }
+
+      match /feePayments/{paymentId} {
+        allow get: if isValidId(schoolId) && isValidId(paymentId) && (isAdmin() || isSchoolTenantOwner(schoolId) || existing().guardianUid == request.auth.uid);
+        allow list: if isTenantListOwner() || (isSignedIn() && isVerified() && existing().guardianUid == request.auth.uid);
+        allow create: if isValidId(paymentId) && canWriteToSchool(schoolId) && isValidFeePayment(incoming()) &&
+          incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isValidId(paymentId) && isSignedIn() && isVerified() && isValidFeePayment(incoming()) &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().tenantOwnerUid == existing().tenantOwnerUid &&
+          incoming().receiptNumber == existing().receiptNumber &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            (
+              (isSchoolTenantOwner(schoolId) || existing().guardianUid == request.auth.uid) &&
+              existing().status != 'Paid' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['discountAmount', 'penaltyAmount', 'netAmount', 'amountPaid', 'paymentMethod', 'status', 'updatedAt'])
+            )
+          );
+        allow delete: if isValidId(schoolId) && isValidId(paymentId) && isAdmin();
+      }
+
+      match /expenses/{expenseId} {
+        allow get: if isValidId(schoolId) && isValidId(expenseId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+        allow list: if isTenantListOwner();
+        allow create: if isValidId(expenseId) && canWriteToSchool(schoolId) && isValidExpense(incoming()) && incoming().createdAt == request.time;
+        allow update: if isValidId(expenseId) && canWriteToSchool(schoolId) && isValidExpense(incoming()) &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().tenantOwnerUid == existing().tenantOwnerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'amount', 'expenseDate', 'vendor']);
+        allow delete: if isValidId(schoolId) && isValidId(expenseId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+      }
+
+      match /payroll/{payrollId} {
+        allow get: if isValidId(schoolId) && isValidId(payrollId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+        allow list: if isTenantListOwner();
+        allow create: if isValidId(payrollId) && canWriteToSchool(schoolId) && isValidPayroll(incoming()) && incoming().createdAt == request.time;
+        allow update: if isValidId(payrollId) && canWriteToSchool(schoolId) && isValidPayroll(incoming()) &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().tenantOwnerUid == existing().tenantOwnerUid &&
+          incoming().payslipNumber == existing().payslipNumber &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['allowances', 'deductions', 'netPay', 'status']);
+        allow delete: if isValidId(schoolId) && isValidId(payrollId) && isAdmin();
+      }
+
+      match /homework/{homeworkId} {
+        allow get: if isValidId(schoolId) && isValidId(homeworkId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+        allow list: if isTenantListOwner();
+        allow create: if isValidId(homeworkId) && canWriteToSchool(schoolId) && isValidHomework(incoming()) && incoming().createdAt == request.time;
+        allow update: if isValidId(homeworkId) && canWriteToSchool(schoolId) && isValidHomework(incoming()) &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().tenantOwnerUid == existing().tenantOwnerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'chapter', 'description', 'resourceUrl', 'dueDate', 'maxScore']);
+        allow delete: if isValidId(schoolId) && isValidId(homeworkId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+      }
+
+      match /homeworkSubmissions/{submissionId} {
+        allow get: if isValidId(schoolId) && isValidId(submissionId) && (isAdmin() || isSchoolTenantOwner(schoolId) || existing().studentUid == request.auth.uid);
+        allow list: if isTenantListOwner() || (isSignedIn() && isVerified() && existing().studentUid == request.auth.uid);
+        allow create: if isValidId(submissionId) && isSignedIn() && isVerified() && isValidHomeworkSubmission(incoming()) &&
+          incoming().schoolId == schoolId &&
+          exists(/databases/$(database)/documents/schools/$(schoolId)) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isAdmin() || isSchoolTenantOwner(schoolId) || incoming().studentUid == request.auth.uid);
+        allow update: if isValidId(schoolId) && isSignedIn() && isVerified() && isValidHomeworkSubmission(incoming()) &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().tenantOwnerUid == existing().tenantOwnerUid &&
+          incoming().homeworkId == existing().homeworkId &&
+          incoming().studentUid == existing().studentUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            (isSchoolTenantOwner(schoolId) && incoming().diff(existing()).affectedKeys().hasOnly(['score', 'feedback', 'status', 'updatedAt'])) ||
+            (existing().studentUid == request.auth.uid && existing().status == 'Submitted' && incoming().diff(existing()).affectedKeys().hasOnly(['submissionText', 'attachmentName', 'updatedAt']))
+          );
+        allow delete: if isValidId(schoolId) && isValidId(submissionId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+      }
+
+      match /buses/{busId} {
+        allow get: if isValidId(schoolId) && isValidId(busId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+        allow list: if isTenantListOwner();
+        allow create: if isValidId(busId) && canWriteToSchool(schoolId) && isValidBus(incoming()) && incoming().updatedAt == request.time;
+        allow update: if isValidId(busId) && canWriteToSchool(schoolId) && isValidBus(incoming()) &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().tenantOwnerUid == existing().tenantOwnerUid &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['driverName', 'driverPhone', 'routeName', 'stops', 'currentStopIndex', 'assignedStudents', 'maintenanceStatus', 'lat', 'lng', 'updatedAt']);
+        allow delete: if isValidId(schoolId) && isValidId(busId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+      }
+
+      match /libraryBooks/{bookId} {
+        allow get: if isValidId(schoolId) && isValidId(bookId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+        allow list: if isTenantListOwner();
+        allow create: if isValidId(bookId) && canWriteToSchool(schoolId) && isValidLibraryBook(incoming()) && incoming().createdAt == request.time;
+        allow update: if isValidId(bookId) && canWriteToSchool(schoolId) && isValidLibraryBook(incoming()) &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().tenantOwnerUid == existing().tenantOwnerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'author', 'category', 'totalCopies', 'availableCopies', 'digitalUrl']);
+        allow delete: if isValidId(schoolId) && isValidId(bookId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+      }
+
+      match /bookTransactions/{txId} {
+        allow get: if isValidId(schoolId) && isValidId(txId) && (isAdmin() || isSchoolTenantOwner(schoolId) || existing().studentUid == request.auth.uid);
+        allow list: if isTenantListOwner() || (isSignedIn() && isVerified() && existing().studentUid == request.auth.uid);
+        allow create: if isValidId(txId) && canWriteToSchool(schoolId) && isValidBookTransaction(incoming()) && incoming().createdAt == request.time;
+        allow update: if isValidId(txId) && canWriteToSchool(schoolId) && isValidBookTransaction(incoming()) &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().tenantOwnerUid == existing().tenantOwnerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['returnDate', 'fineAmount', 'status']);
+        allow delete: if isValidId(schoolId) && isValidId(txId) && isAdmin();
+      }
+
+      match /notifications/{notifId} {
+        allow get: if isValidId(schoolId) && isValidId(notifId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+        allow list: if isTenantListOwner();
+        allow create: if isValidId(notifId) && canWriteToSchool(schoolId) && isValidNotification(incoming()) && incoming().createdAt == request.time;
+        allow update: if isValidId(notifId) && canWriteToSchool(schoolId) && isValidNotification(incoming()) &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().tenantOwnerUid == existing().tenantOwnerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+        allow delete: if isValidId(schoolId) && isValidId(notifId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+      }
+
+      match /auditLogs/{logId} {
+        allow get: if isValidId(schoolId) && isValidId(logId) && (isAdmin() || isSchoolTenantOwner(schoolId));
+        allow list: if isTenantListOwner();
+        allow create: if isValidId(logId) && canWriteToSchool(schoolId) && isValidAuditLog(incoming()) &&
+          incoming().actorUid == request.auth.uid &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+  }
+}
